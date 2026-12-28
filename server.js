@@ -4,6 +4,18 @@ const path = require("path");
 const crypto = require("crypto");
 const { spawnSync } = require("child_process");
 
+// Load a local .env file (if present) without extra dependencies. Real environment variables win.
+(function loadDotEnv(file){
+  if(!fs.existsSync(file))return;
+  for(const line of fs.readFileSync(file,"utf8").split(/\r?\n/)){
+    const m=line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+    if(!m||line.trim().startsWith("#"))continue;
+    let value=m[2];
+    if(/^(["']).*\1$/.test(value))value=value.slice(1,-1);
+    if(process.env[m[1]]===undefined)process.env[m[1]]=value;
+  }
+})(path.join(process.cwd(),".env"));
+
 const port = Number(process.env.DEMO_PORT || 7861);
 const root = process.cwd();
 const eventDir = path.join(root, "outputs", "webhook-events");
@@ -11,7 +23,7 @@ const runRoot = path.join(root, "outputs", "complete-story-demo");
 const ffmpeg = process.env.FFMPEG_PATH || "ffmpeg";
 const webhook = String(process.env.WEBHOOK_URL || "").trim();
 const defaultApiBase = String(process.env.API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
-const nullDevice = process.platform === "win32" ? nullDevice : "/dev/null";
+const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null";
 const jobs = new Map();
 const routeHints = {
   vllm_gemma4_26b_a4b_nvfp4: "/v1/api/vllm_gemma4_26b_a4b_nvfp4",
@@ -21,6 +33,7 @@ const routeHints = {
 };
 const HOUSE_STYLE="HOUSE STYLE HS3D-01: premium cinematic 3D storybook feature animation; softly stylized but anatomically coherent characters; physically based rendering; finely detailed natural fur, skin, fabric, wood, stone, water, and vegetation; consistent rounded character design language; 35mm cinematic lens at f/2.8; gentle depth of field; soft volumetric key light with a restrained warm rim light; controlled natural color saturation; medium contrast; subtle film grain; clean silhouettes; polished family-film finish. Never switch to live-action photography, 2D illustration, watercolor, anime, stop-motion, clay, flat vector art, documentary imagery, or a different rendering engine.";
 fs.mkdirSync(runRoot, { recursive: true });
+fs.mkdirSync(eventDir, { recursive: true });
 
 const page = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Complete Story Pipeline Demo</title><style>
 *{box-sizing:border-box}body{font:15px Inter,ui-sans-serif,system-ui;background:radial-gradient(circle at 20% 0,#153153 0,#07111f 38%,#050b14 100%);color:#edf5ff;margin:0;min-height:100vh}.wrap{max-width:1180px;margin:0 auto;padding:36px 22px 60px}.card{background:rgba(16,29,48,.94);border:1px solid #284563;border-radius:22px;padding:26px;margin-bottom:20px;box-shadow:0 18px 55px rgba(0,0,0,.22)}h1{font-size:clamp(30px,5vw,50px);letter-spacing:-.04em;margin:8px 0}h2{margin-top:0;font-size:25px}.eyebrow{color:#7ed7ff;font-weight:800;text-transform:uppercase;letter-spacing:.12em;font-size:12px}.hero{padding:34px;background:linear-gradient(135deg,rgba(31,77,124,.95),rgba(16,29,48,.95))}.badge{display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:999px;background:#123b32;color:#9effc7;font-weight:750}.badge:before{content:'';width:8px;height:8px;border-radius:50%;background:#45e7a7}.sub{color:#a9c1dd;line-height:1.6}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}label{display:block;color:#c9daf0;margin:14px 0 7px;font-weight:700}input,textarea,select{width:100%;background:#081422;color:white;border:1px solid #365d80;border-radius:12px;padding:13px 14px;outline:none;transition:.2s}input:focus,textarea:focus,select:focus{border-color:#53b7ff;box-shadow:0 0 0 3px rgba(83,183,255,.14)}textarea{resize:vertical;min-height:110px}button{padding:13px 20px;border:0;border-radius:12px;background:linear-gradient(135deg,#2588ff,#3b6cff);color:white;font-weight:800;cursor:pointer;margin-top:16px;box-shadow:0 8px 24px rgba(37,136,255,.25)}button:disabled{opacity:.55;cursor:not-allowed}.examples{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.chip{margin:0;padding:8px 11px;background:#162b45;border:1px solid #365d80;box-shadow:none;font-size:12px}.status{padding:15px 16px;border-left:4px solid #38d39f;background:#081625;margin-top:16px;white-space:pre-wrap;border-radius:10px}.stages{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:20px 0 8px}.stage{padding:12px;border-radius:10px;background:#172840;color:#87a4c4;text-align:center;font-weight:750;border:1px solid transparent}.stage.on{background:#174a5a;color:#91ffe0;border-color:#2b8195}.stage.done{background:#16412f;color:#9effc7}.gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:13px}.gallery img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:12px;background:#050b12;border:1px solid #2c4967;transition:transform .2s}.gallery img:hover{transform:translateY(-3px)}video,audio{width:100%;margin-top:12px;border-radius:12px;background:#02060b}video:not([src]){display:none}video[src]{display:block}details{margin-top:18px}summary{cursor:pointer;color:#9cc9f5;font-weight:750}pre{white-space:pre-wrap;max-height:320px;overflow:auto;background:#050e19;padding:13px;border-radius:9px;color:#bcd0e8}@media(max-width:760px){.grid,.grid3,.gallery{grid-template-columns:1fr}.stages{grid-template-columns:1fr 1fr}.wrap{padding:18px 12px}.card{padding:18px}}
@@ -80,7 +93,15 @@ refreshHistory();
 </script></body></html>`;
 
 function sendJson(res, status, value) { const b=JSON.stringify(value); res.writeHead(status,{"content-type":"application/json","access-control-allow-origin":"*"});res.end(b); }
-function readBody(req){return new Promise((resolve,reject)=>{let b="";req.on("data",c=>b+=c);req.on("end",()=>{try{resolve(JSON.parse(b))}catch(e){reject(e)}})})}
+function readBody(req,limit=5*1024*1024){return new Promise((resolve,reject)=>{let b="",size=0;req.on("data",c=>{size+=c.length;if(size>limit){reject(new Error("Request body is too large"));req.destroy();return}b+=c});req.on("error",reject);req.on("end",()=>{try{resolve(b?JSON.parse(b):{})}catch(e){reject(new Error("Request body is not valid JSON"))}})})}
+// Store a provider callback so waitWebhook() can pick it up by uid.
+function saveWebhook(payload,fallbackUid){
+  const uid=String(recursive(payload,["uid"])||fallbackUid||"").trim();
+  if(!/^[A-Za-z0-9_\-]{1,200}$/.test(uid))return null;
+  const file=path.join(eventDir,`${Date.now()}_${crypto.randomBytes(3).toString("hex")}-${uid}.json`);
+  fs.writeFileSync(file,JSON.stringify({received_at:new Date().toISOString(),payload},null,2));
+  return uid;
+}
 function update(id, values){const j=jobs.get(id);Object.assign(j,values);j.updated_at=new Date().toISOString();fs.writeFileSync(path.join(j.dir,"status.json"),JSON.stringify(publicJob(j),null,2));}
 function publicJob(j){const {api_key,...safe}=j;return safe;}
 function apiHeaders(key){return {Authorization:`Bearer ${key}`,"Content-Type":"application/json",Accept:"application/json",Priority:"7"}}
@@ -291,6 +312,7 @@ const server=http.createServer(async(req,res)=>{try{const url=new URL(req.url,"h
   if(req.method==="GET"&&url.pathname==="/"){res.writeHead(200,{"content-type":"text/html; charset=utf-8"});return res.end(page)}
   if(req.method==="GET"&&url.pathname==="/api/pipeline/history"){const ids=String(url.searchParams.get("ids")||"").split(",").filter(id=>/^story_[a-zA-Z0-9_\-]+$/.test(id)).slice(0,30),items=[];for(const id of ids){try{const statusFile=path.join(runRoot,id,"status.json"),videoFile=path.join(runRoot,id,"final.mp4");if(!fs.existsSync(statusFile)||!fs.existsSync(videoFile))continue;const s=JSON.parse(fs.readFileSync(statusFile,"utf8"));if(s.status!=="complete")continue;items.push({id,title:s.plan?.story_title||s.story||"Generated story",scene_count:s.scene_count,created_at:s.created_at,final_url:`/runs/${id}/final.mp4`})}catch{}}return sendJson(res,200,{ok:true,items})}
   if(req.method==="POST"&&url.pathname==="/api/pipeline/start"){const b=await readBody(req);if(!webhook)return sendJson(res,503,{ok:false,error:"Server WEBHOOK_URL is not configured"});if(!String(b.api_key||"").trim())return sendJson(res,400,{ok:false,error:"API key is required"});const sceneCount=Math.min(8,Math.max(4,Number(b.scene_count)||4)),qaAttempts=Math.min(3,Math.max(1,Number(b.qa_attempts)||2)),reusable=reusableFailedRun(b.story,sceneCount),id=`story_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,dir=path.join(runRoot,id);fs.mkdirSync(dir,{recursive:true});const j={id,dir,status:"running",stage:reusable?"audio":"plan",message:reusable?`Reusing the ${sceneCount} images from the rate-limited attempt…`:"Queued",created_at:new Date().toISOString(),base_url:b.base_url,api_key:b.api_key,story:b.story,scene_count:sceneCount,qa_attempts:qaAttempts,cancelled:false,quality_report:[],speaker:["James Carter","Emily Walker"].includes(b.speaker)?b.speaker:"James Carter",lang:"eng",images:reusable?.images||[],plan:reusable?.plan||null,audios:[],videos:[],resolved_routes:reusable?.resolved_routes||{}};jobs.set(id,j);runPipeline(j);return sendJson(res,200,{ok:true,run_id:id,reused_images:Boolean(reusable)})}
+  if(req.method==="POST"&&url.pathname==="/webhook"){const payload=await readBody(req);const uid=saveWebhook(payload,url.searchParams.get("uid"));return uid?sendJson(res,200,{ok:true,uid}):sendJson(res,400,{ok:false,error:"webhook payload has no valid uid"})}
   if(req.method==="GET"&&url.pathname==="/api/pipeline/status"){const id=url.searchParams.get("id");const j=jobs.get(id);return j?sendJson(res,200,publicJob(j)):sendJson(res,404,{error:"run_not_found"})}
   if(req.method==="GET"&&url.pathname.startsWith("/runs/")){const parts=url.pathname.split("/").filter(Boolean);if(parts.length!==3)return sendJson(res,404,{error:"not_found"});const file=path.resolve(runRoot,parts[1],parts[2]),allowed=path.resolve(runRoot,parts[1]);if(!file.startsWith(allowed+path.sep)||!fs.existsSync(file))return sendJson(res,404,{error:"not_found"});res.writeHead(200,{"content-type":"video/mp4","accept-ranges":"bytes"});return fs.createReadStream(file).pipe(res)}
   return sendJson(res,404,{error:"not_found"});

@@ -5,10 +5,10 @@
   "description": "Research prototype for generating narrated multi-scene story videos.",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js"
+    "check": "node --check server.js && node --check test/smoke.test.js",
+    "test": "node --test test/smoke.test.js"
   },
   "engines": {
     "node": ">=20"
   }
 }
-
