@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: storyflow-ai
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: API_BASE_URL
+        sync: false
+      - key: STORYFLOW_API_KEY
+        sync: false
+      - key: ACCESS_CODE
+        sync: false
+      - key: MAX_RUNS_PER_DAY
+        value: "10"
