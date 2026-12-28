@@ -1,0 +1,9 @@
+.git
+.env
+.env.*
+outputs/
+node_modules/
+test/
+deploy/
+scripts/
+*.log

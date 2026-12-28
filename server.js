@@ -21,7 +21,16 @@ const root = process.cwd();
 const eventDir = path.join(root, "outputs", "webhook-events");
 const runRoot = path.join(root, "outputs", "complete-story-demo");
 const ffmpeg = process.env.FFMPEG_PATH || "ffmpeg";
-const webhook = String(process.env.WEBHOOK_URL || "").trim();
+// On Hugging Face Spaces, SPACE_HOST is set automatically (e.g. "user-storyflow.hf.space").
+const webhook = String(process.env.WEBHOOK_URL || (process.env.SPACE_HOST ? `https://${process.env.SPACE_HOST}/webhook` : "")).trim();
+// Hosting guards. When STORYFLOW_API_KEY is set, visitors can run the pipeline without their own key,
+// so runs are limited and the server key is only ever sent to API_BASE_URL.
+const serverApiKey = String(process.env.STORYFLOW_API_KEY || "").trim();
+const accessCode = String(process.env.ACCESS_CODE || "").trim();
+const allowCustomApiBase = String(process.env.ALLOW_CUSTOM_API_BASE || "true").toLowerCase() !== "false";
+const maxConcurrentRuns = Math.max(1, Number(process.env.MAX_CONCURRENT_RUNS) || 1);
+const maxRunsPerDay = Math.max(0, Number(process.env.MAX_RUNS_PER_DAY ?? 10));
+const usage = { day: "", runs: 0 };
 const defaultApiBase = String(process.env.API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null";
 const jobs = new Map();
@@ -67,7 +76,8 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&lightbox.classList.
 function paint(stage){const names=['plan','image','audio','video','final'];let reached=true;for(const n of names){const e=$('s-'+n);e.className='stage';if(n===stage){e.classList.add('on');reached=false}else if(reached)e.classList.add('done')}}
 function stopPolling(){if(timer!==null){clearInterval(timer);timer=null}}
 async function startPipeline(){
-  if(!$('key').value.trim()){$('status').textContent='Paste the staging API key first.';$('key').focus();return}
+  if(!$('key').value.trim()&&!serverConfig.server_key){$('status').textContent='Paste your API key first.';$('key').focus();return}
+  if(!$('key').value.trim()&&serverConfig.access_code_required&&!$('access-code').value.trim()){$('status').textContent='Enter the access code, or paste your own API key.';$('access-code').focus();return}
   if(!$('story').value.trim()){$('status').textContent='Enter a story request first.';$('story').focus();return}
   stopPolling();
   $('generate').disabled=true;$('generate').textContent='Generating…';
@@ -76,7 +86,7 @@ async function startPipeline(){
   $('details').textContent='Starting a new generation for: '+$('story').value;
   $('status').textContent='Starting your story…';
   $('video-grid').innerHTML='';
-  const r=await fetch('/api/pipeline/start',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({base_url:$('base').value,api_key:$('key').value,story:$('story').value,scene_count:sceneCount,qa_attempts:Number($('qa-attempts').value),speaker:$('speaker').value,lang:$('lang').value})});
+  const r=await fetch('/api/pipeline/start',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({base_url:serverConfig.custom_api_base?$('base').value:'',access_code:($('access-code')||{value:''}).value,api_key:$('key').value,story:$('story').value,scene_count:sceneCount,qa_attempts:Number($('qa-attempts').value),speaker:$('speaker').value,lang:$('lang').value})});
   const j=await r.json();if(!j.ok){$('status').textContent=JSON.stringify(j);$('generate').disabled=false;$('generate').textContent='Generate story';return}
   runId=j.run_id;rememberRun(runId);await poll();timer=setInterval(poll,3000);
 }
@@ -89,6 +99,13 @@ async function poll(){
   if(j.final_url){const player=$('final');if(player.getAttribute('src')!==j.final_url){player.src=j.final_url;player.load()}}
   if(['complete','failed'].includes(j.status)){stopPolling();$('generate').disabled=false;$('generate').textContent='Generate another story';if(j.status==='complete')refreshHistory()}
 }
+let serverConfig={server_key:false,access_code_required:false,custom_api_base:true};
+fetch('/api/config').then(r=>r.json()).then(c=>{serverConfig=c;
+  if(!c.custom_api_base)$('base').closest('div').style.display='none';
+  if(c.server_key){$('key').placeholder='Optional: use your own key';if(!savedApiKey)$('key-note').textContent='Optional. Leave blank to use the hosted demo'+(c.max_runs_per_day?' (limited to '+c.max_runs_per_day+' runs a day).':'.');
+    if(c.access_code_required){const w=document.createElement('div');w.innerHTML='<label>Access code</label><input id="access-code" type="password" autocomplete="off" placeholder="Needed when you leave the API key blank">';$('key').closest('.grid').insertAdjacentElement('afterend',w)}}
+  if(!c.custom_api_base&&!c.server_key)$('status').textContent='Ready. Enter a story and your API key.';
+}).catch(()=>{});
 refreshHistory();
 </script></body></html>`;
 
@@ -101,6 +118,26 @@ function saveWebhook(payload,fallbackUid){
   const file=path.join(eventDir,`${Date.now()}_${crypto.randomBytes(3).toString("hex")}-${uid}.json`);
   fs.writeFileSync(file,JSON.stringify({received_at:new Date().toISOString(),payload},null,2));
   return uid;
+}
+function sameSecret(a,b){const x=Buffer.from(String(a)),y=Buffer.from(String(b));return x.length===y.length&&crypto.timingSafeEqual(x,y)}
+function runningCount(){let n=0;for(const j of jobs.values())if(j.status==="running")n++;return n}
+function publicConfig(){return {server_key:Boolean(serverApiKey),access_code_required:Boolean(serverApiKey&&accessCode),custom_api_base:allowCustomApiBase,default_api_base:defaultApiBase,max_runs_per_day:serverApiKey?maxRunsPerDay:null}}
+// Decide which key and base URL a run uses, and apply the hosting limits. Returns {error,status} or {apiKey,baseUrl}.
+function authorizeRun(b){
+  const visitorKey=String(b.api_key||"").trim();
+  if(!visitorKey&&!serverApiKey)return {status:400,error:"API key is required"};
+  if(runningCount()>=maxConcurrentRuns)return {status:429,error:"Another story is being generated right now. Please try again in a few minutes."};
+  if(!visitorKey){
+    if(accessCode&&!sameSecret(String(b.access_code||"").trim(),accessCode))return {status:403,error:"Enter the access code to use the hosted demo, or paste your own API key."};
+    const today=new Date().toISOString().slice(0,10);if(usage.day!==today){usage.day=today;usage.runs=0}
+    if(maxRunsPerDay>0&&usage.runs>=maxRunsPerDay)return {status:429,error:"The hosted demo has reached today's run limit. Please try again tomorrow or use your own API key."};
+    usage.runs++;
+    return {apiKey:serverApiKey,baseUrl:defaultApiBase};
+  }
+  const requested=String(b.base_url||"").trim();
+  if(requested&&!allowCustomApiBase&&requested.replace(/\/$/,"")!==defaultApiBase)return {status:400,error:"This server only calls its configured API base URL."};
+  if(requested&&!/^https?:\/\//i.test(requested))return {status:400,error:"API base URL must start with http:// or https://"};
+  return {apiKey:visitorKey,baseUrl:requested||defaultApiBase};
 }
 function update(id, values){const j=jobs.get(id);Object.assign(j,values);j.updated_at=new Date().toISOString();fs.writeFileSync(path.join(j.dir,"status.json"),JSON.stringify(publicJob(j),null,2));}
 function publicJob(j){const {api_key,...safe}=j;return safe;}
@@ -311,7 +348,9 @@ function reusableFailedRun(story,sceneCount){
 const server=http.createServer(async(req,res)=>{try{const url=new URL(req.url,"http://localhost");
   if(req.method==="GET"&&url.pathname==="/"){res.writeHead(200,{"content-type":"text/html; charset=utf-8"});return res.end(page)}
   if(req.method==="GET"&&url.pathname==="/api/pipeline/history"){const ids=String(url.searchParams.get("ids")||"").split(",").filter(id=>/^story_[a-zA-Z0-9_\-]+$/.test(id)).slice(0,30),items=[];for(const id of ids){try{const statusFile=path.join(runRoot,id,"status.json"),videoFile=path.join(runRoot,id,"final.mp4");if(!fs.existsSync(statusFile)||!fs.existsSync(videoFile))continue;const s=JSON.parse(fs.readFileSync(statusFile,"utf8"));if(s.status!=="complete")continue;items.push({id,title:s.plan?.story_title||s.story||"Generated story",scene_count:s.scene_count,created_at:s.created_at,final_url:`/runs/${id}/final.mp4`})}catch{}}return sendJson(res,200,{ok:true,items})}
-  if(req.method==="POST"&&url.pathname==="/api/pipeline/start"){const b=await readBody(req);if(!webhook)return sendJson(res,503,{ok:false,error:"Server WEBHOOK_URL is not configured"});if(!String(b.api_key||"").trim())return sendJson(res,400,{ok:false,error:"API key is required"});const sceneCount=Math.min(8,Math.max(4,Number(b.scene_count)||4)),qaAttempts=Math.min(3,Math.max(1,Number(b.qa_attempts)||2)),reusable=reusableFailedRun(b.story,sceneCount),id=`story_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,dir=path.join(runRoot,id);fs.mkdirSync(dir,{recursive:true});const j={id,dir,status:"running",stage:reusable?"audio":"plan",message:reusable?`Reusing the ${sceneCount} images from the rate-limited attempt…`:"Queued",created_at:new Date().toISOString(),base_url:b.base_url,api_key:b.api_key,story:b.story,scene_count:sceneCount,qa_attempts:qaAttempts,cancelled:false,quality_report:[],speaker:["James Carter","Emily Walker"].includes(b.speaker)?b.speaker:"James Carter",lang:"eng",images:reusable?.images||[],plan:reusable?.plan||null,audios:[],videos:[],resolved_routes:reusable?.resolved_routes||{}};jobs.set(id,j);runPipeline(j);return sendJson(res,200,{ok:true,run_id:id,reused_images:Boolean(reusable)})}
+  if(req.method==="POST"&&url.pathname==="/api/pipeline/start"){const b=await readBody(req);if(!webhook)return sendJson(res,503,{ok:false,error:"Server WEBHOOK_URL is not configured"});const auth=authorizeRun(b);if(auth.error)return sendJson(res,auth.status,{ok:false,error:auth.error});const sceneCount=Math.min(8,Math.max(4,Number(b.scene_count)||4)),qaAttempts=Math.min(3,Math.max(1,Number(b.qa_attempts)||2)),reusable=reusableFailedRun(b.story,sceneCount),id=`story_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,dir=path.join(runRoot,id);fs.mkdirSync(dir,{recursive:true});const j={id,dir,status:"running",stage:reusable?"audio":"plan",message:reusable?`Reusing the ${sceneCount} images from the rate-limited attempt…`:"Queued",created_at:new Date().toISOString(),base_url:auth.baseUrl,api_key:auth.apiKey,story:b.story,scene_count:sceneCount,qa_attempts:qaAttempts,cancelled:false,quality_report:[],speaker:["James Carter","Emily Walker"].includes(b.speaker)?b.speaker:"James Carter",lang:"eng",images:reusable?.images||[],plan:reusable?.plan||null,audios:[],videos:[],resolved_routes:reusable?.resolved_routes||{}};jobs.set(id,j);runPipeline(j);return sendJson(res,200,{ok:true,run_id:id,reused_images:Boolean(reusable)})}
+  if(req.method==="GET"&&url.pathname==="/api/config")return sendJson(res,200,publicConfig());
+  if(req.method==="GET"&&url.pathname==="/healthz")return sendJson(res,200,{ok:true});
   if(req.method==="POST"&&url.pathname==="/webhook"){const payload=await readBody(req);const uid=saveWebhook(payload,url.searchParams.get("uid"));return uid?sendJson(res,200,{ok:true,uid}):sendJson(res,400,{ok:false,error:"webhook payload has no valid uid"})}
   if(req.method==="GET"&&url.pathname==="/api/pipeline/status"){const id=url.searchParams.get("id");const j=jobs.get(id);return j?sendJson(res,200,publicJob(j)):sendJson(res,404,{error:"run_not_found"})}
   if(req.method==="GET"&&url.pathname.startsWith("/runs/")){const parts=url.pathname.split("/").filter(Boolean);if(parts.length!==3)return sendJson(res,404,{error:"not_found"});const file=path.resolve(runRoot,parts[1],parts[2]),allowed=path.resolve(runRoot,parts[1]);if(!file.startsWith(allowed+path.sep)||!fs.existsSync(file))return sendJson(res,404,{error:"not_found"});res.writeHead(200,{"content-type":"video/mp4","accept-ranges":"bytes"});return fs.createReadStream(file).pipe(res)}

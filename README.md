@@ -61,6 +61,28 @@ POST https://your-tunnel.example/webhook
 
 For a local tunnel, point it at the server port, for example `ngrok http 7861`, and set `WEBHOOK_URL` to the tunnel address plus `/webhook`. A tunnel address only works while your computer and the tunnel are running, so it is not a permanent public demo link.
 
+## Hosting on Hugging Face Spaces
+
+The repository includes a `Dockerfile` (Node 22 + FFmpeg, port 7860) and a Space README in `deploy/huggingface/`.
+
+1. Create a new Space with the **Docker** SDK.
+2. Run `sh scripts/build-space.sh` and upload the files from `dist/space/` to the Space (or push them to the Space's git repository).
+3. Under **Settings → Variables and secrets**, set `API_BASE_URL`, and optionally `STORYFLOW_API_KEY`, `ACCESS_CODE` and `MAX_RUNS_PER_DAY`.
+
+On a Space, `WEBHOOK_URL` is derived automatically from the Space address, so no tunnel is needed.
+
+### Hosting limits
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `STORYFLOW_API_KEY` | unset | Server-side key so visitors can try the demo without their own key. It is only ever sent to `API_BASE_URL` |
+| `ACCESS_CODE` | unset | Code visitors must enter to use `STORYFLOW_API_KEY` |
+| `MAX_RUNS_PER_DAY` | `10` | Daily cap on runs that use `STORYFLOW_API_KEY` (`0` = no cap) |
+| `MAX_CONCURRENT_RUNS` | `1` | Runs allowed at the same time |
+| `ALLOW_CUSTOM_API_BASE` | `true` locally, `false` in Docker | Whether visitors may point the app at a different API URL |
+
+Without `STORYFLOW_API_KEY`, every visitor must paste their own key, so hosting the demo costs you nothing in API usage.
+
 ## Security and repository hygiene
 
 - Never commit API keys, webhook secrets, internal credentials, customer data, or generated private media.

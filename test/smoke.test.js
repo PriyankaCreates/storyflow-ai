@@ -107,3 +107,32 @@ test("pipeline produces a final MP4 against mock APIs", { timeout: 180000 }, asy
   assert.ok(bytes.length > 100000, `final MP4 is ${bytes.length} bytes`);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test("hosting guards protect the server API key", { timeout: 30000 }, async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "storyflow-guard-"));
+  const appPort = await freePort();
+  const app = spawn(process.execPath, [serverFile], {
+    cwd: tmp,
+    env: { ...process.env, DEMO_PORT: String(appPort), SPACE_HOST: "example-storyflow.hf.space", WEBHOOK_URL: "", API_BASE_URL: "http://127.0.0.1:9", STORYFLOW_API_KEY: "server-secret", ACCESS_CODE: "letmein", MAX_RUNS_PER_DAY: "1", ALLOW_CUSTOM_API_BASE: "false" },
+    stdio: "ignore",
+  });
+  t.after(() => { app.kill(); fs.rmSync(tmp, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${appPort}`;
+  for (let i = 0; i < 50; i++) { try { await fetch(base + "/healthz"); break; } catch { await new Promise((r) => setTimeout(r, 200)); } }
+
+  const config = await (await fetch(base + "/api/config")).json();
+  assert.deepStrictEqual([config.server_key, config.access_code_required, config.custom_api_base], [true, true, false]);
+  assert.ok(!JSON.stringify(config).includes("server-secret"));
+
+  const start = (body) => postJson(base + "/api/pipeline/start", { story: "A test story.", scene_count: 4, ...body });
+  assert.strictEqual((await start({})).status, 403, "missing access code is refused");
+  assert.strictEqual((await start({ access_code: "wrong" })).status, 403, "wrong access code is refused");
+  assert.strictEqual((await start({ api_key: "visitor", base_url: "http://evil.example" })).status, 400, "custom API URL is refused");
+  const ok = await (await start({ access_code: "letmein" })).json();
+  assert.ok(ok.ok, JSON.stringify(ok));
+  const status = await (await fetch(`${base}/api/pipeline/status?id=${ok.run_id}`)).json();
+  assert.strictEqual(status.base_url, "http://127.0.0.1:9", "server key only goes to API_BASE_URL");
+  assert.ok(!JSON.stringify(status).includes("server-secret"), "server key is never returned");
+  for (let i = 0; i < 50; i++) { const s = await (await fetch(`${base}/api/pipeline/status?id=${ok.run_id}`)).json(); if (s.status !== "running") break; await new Promise((r) => setTimeout(r, 200)); }
+  assert.strictEqual((await start({ access_code: "letmein" })).status, 429, "daily limit applies");
+});
