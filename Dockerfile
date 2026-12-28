@@ -13,7 +13,7 @@ RUN chown 1000:1000 /app
 USER 1000
 
 ENV NODE_ENV=production \
-    DEMO_PORT=7860 \
+    PORT=7860 \
     FFMPEG_PATH=ffmpeg \
     ALLOW_CUSTOM_API_BASE=false
 

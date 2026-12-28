@@ -61,11 +61,15 @@ POST https://your-tunnel.example/webhook
 
 For a local tunnel, point it at the server port, for example `ngrok http 7861`, and set `WEBHOOK_URL` to the tunnel address plus `/webhook`. A tunnel address only works while your computer and the tunnel are running, so it is not a permanent public demo link.
 
+## Hosting on Render
+
+`render.yaml` deploys the `Dockerfile` as a free Render web service. In Render, choose **New → Blueprint**, select this repository, and fill in `API_BASE_URL` (and optionally `STORYFLOW_API_KEY` and `ACCESS_CODE`) when asked. `WEBHOOK_URL` is derived from the service address (`RENDER_EXTERNAL_URL`), so no tunnel is needed. Free services sleep when idle, so the first visit after a quiet period can take about a minute.
+
 ## Hosting on Hugging Face Spaces
 
 The repository includes a `Dockerfile` (Node 22 + FFmpeg, port 7860) and a Space README in `deploy/huggingface/`.
 
-1. Create a new Space with the **Docker** SDK.
+1. Create a new Space with the **Docker** SDK (Docker Spaces need a Hugging Face PRO plan).
 2. Run `sh scripts/build-space.sh` and upload the files from `dist/space/` to the Space (or push them to the Space's git repository).
 3. Under **Settings → Variables and secrets**, set `API_BASE_URL`, and optionally `STORYFLOW_API_KEY`, `ACCESS_CODE` and `MAX_RUNS_PER_DAY`.
 

@@ -16,13 +16,14 @@ const { spawnSync } = require("child_process");
   }
 })(path.join(process.cwd(),".env"));
 
-const port = Number(process.env.DEMO_PORT || 7861);
+const port = Number(process.env.DEMO_PORT || process.env.PORT || 7861);
 const root = process.cwd();
 const eventDir = path.join(root, "outputs", "webhook-events");
 const runRoot = path.join(root, "outputs", "complete-story-demo");
 const ffmpeg = process.env.FFMPEG_PATH || "ffmpeg";
-// On Hugging Face Spaces, SPACE_HOST is set automatically (e.g. "user-storyflow.hf.space").
-const webhook = String(process.env.WEBHOOK_URL || (process.env.SPACE_HOST ? `https://${process.env.SPACE_HOST}/webhook` : "")).trim();
+// Hosted platforms expose their public address: SPACE_HOST on Hugging Face, RENDER_EXTERNAL_URL on Render.
+const publicBase = process.env.RENDER_EXTERNAL_URL ? String(process.env.RENDER_EXTERNAL_URL).replace(/\/$/, "") : process.env.SPACE_HOST ? `https://${process.env.SPACE_HOST}` : "";
+const webhook = String(process.env.WEBHOOK_URL || (publicBase ? `${publicBase}/webhook` : "")).trim();
 // Hosting guards. When STORYFLOW_API_KEY is set, visitors can run the pipeline without their own key,
 // so runs are limited and the server key is only ever sent to API_BASE_URL.
 const serverApiKey = String(process.env.STORYFLOW_API_KEY || "").trim();
